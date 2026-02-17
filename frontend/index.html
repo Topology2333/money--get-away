@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>投资生存小游戏</title>
+  <style>
+    :root {
+      --bg: #0f1419;
+      --card: #1a2332;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --bull: #3fb950;
+      --bear: #f85149;
+      --crash: #d29922;
+      --border: #30363d;
+    }
+    * { box-sizing: border-box; }
+    body {
+      font-family: "Segoe UI", system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      margin: 0;
+      padding: 1rem 2rem;
+      line-height: 1.5;
+    }
+    h1 { font-size: 1.5rem; margin: 0 0 1rem 0; }
+    .row { display: flex; gap: 1rem; flex-wrap: wrap; align-items: flex-start; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 1rem;
+      min-width: 200px;
+    }
+    .card h2 { font-size: 0.9rem; color: var(--muted); margin: 0 0 0.5rem 0; }
+    .market { font-weight: 600; }
+    .market.Bull { color: var(--bull); }
+    .market.Bear { color: var(--bear); }
+    .market.Crash { color: var(--crash); }
+    table { border-collapse: collapse; width: 100%; }
+    th, td { text-align: left; padding: 0.4rem 0.6rem; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); font-weight: 500; }
+    input[type="number"] {
+      width: 80px;
+      padding: 0.3rem;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      color: var(--text);
+    }
+    button {
+      padding: 0.4rem 0.8rem;
+      background: var(--border);
+      border: none;
+      border-radius: 4px;
+      color: var(--text);
+      cursor: pointer;
+      font-size: 0.9rem;
+    }
+    button:hover { background: #484f58; }
+    button.primary { background: var(--bull); color: var(--bg); }
+    button.primary:hover { background: #56d364; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .error { color: var(--bear); font-size: 0.85rem; margin-top: 0.5rem; }
+    .over { color: var(--bear); font-size: 1.2rem; font-weight: 600; }
+    #apiStatus { font-size: 0.8rem; color: var(--muted); margin-bottom: 0.5rem; }
+    .charts { display: grid; grid-template-columns: repeat(2, 1fr); gap: 1rem; margin-top: 1rem; }
+    .chart-wrap { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 0.5rem; }
+    .chart-wrap h3 { font-size: 0.85rem; color: var(--muted); margin: 0 0 0.5rem 0; }
+    .chart-wrap > div { height: 180px; width: 100%; }
+    .cash-unit { font-size: 0.85rem; color: var(--muted); }
+    tr.row-frozen { opacity: 0.7; }
+    .vix-high { animation: shake 0.3s ease-in-out infinite; }
+    @keyframes shake {
+      0%, 100% { transform: translateX(0); }
+      25% { transform: translateX(-2px); }
+      75% { transform: translateX(2px); }
+    }
+  </style>
+  <script src="https://unpkg.com/lightweight-charts@4.1.0/dist/lightweight-charts.standalone.production.js"></script>
+</head>
+<body>
+  <p id="apiStatus">API 地址: <input type="text" id="apiBase" value="http://127.0.0.1:8000" style="width:220px" /> <button type="button" id="saveApi">保存</button></p>
+  <h1>投资生存小游戏</h1>
+  <div class="row">
+    <div class="card">
+      <h2>回合</h2>
+      <div id="round">-</div>
+    </div>
+    <div class="card">
+      <h2>现金</h2>
+      <div id="cash">-</div>
+    </div>
+    <div class="card">
+      <h2>通胀率 X_t</h2>
+      <div id="inflation">-</div>
+    </div>
+    <div class="card">
+      <h2>市场状态</h2>
+      <div id="marketState" class="market">-</div>
+    </div>
+    <div class="card">
+      <h2>总净资产</h2>
+      <div id="netWorth">-</div>
+    </div>
+    <div class="card">
+      <h2>市场恐慌指数 VIX</h2>
+      <div id="vix">-</div>
+    </div>
+  </div>
+  <div id="gameOver" class="card over" style="display:none;">被市场吞没：总净资产 &lt; 200。点击「新游戏」重新开始。</div>
+  <div class="card" style="margin-top:1rem;">
+    <h2>资产与交易</h2>
+    <table>
+      <thead>
+        <tr>
+          <th>资产</th>
+          <th>现价</th>
+          <th>折算现金</th>
+          <th>持仓</th>
+          <th>市值</th>
+          <th>买入数量</th>
+          <th></th>
+          <th>卖出数量</th>
+          <th></th>
+        </tr>
+      </thead>
+      <tbody id="assetsBody"></tbody>
+    </table>
+    <div id="orderErrors" class="error"></div>
+  </div>
+  <div class="card" style="margin-top:1rem;">
+    <h2>资产价格 K 线</h2>
+    <div class="charts" id="chartsContainer" data-vix-threshold="0.05">
+      <div class="chart-wrap"><h3>A</h3><div id="chartA"></div></div>
+      <div class="chart-wrap"><h3>Ba</h3><div id="chartBa"></div></div>
+      <div class="chart-wrap"><h3>Bb</h3><div id="chartBb"></div></div>
+      <div class="chart-wrap"><h3>Gold</h3><div id="chartGold"></div></div>
+    </div>
+  </div>
+  <div class="row" style="margin-top:1rem;">
+    <button type="button" id="btnOrders">提交订单</button>
+    <button type="button" id="btnAdvance" class="primary">下一轮</button>
+    <button type="button" id="btnNew">新游戏</button>
+  </div>
+
+  <script>
+    (function () {
+      const STORAGE_API = "money_game_api_base";
+      let apiBase = localStorage.getItem(STORAGE_API) || "http://127.0.0.1:2333";
+
+      const el = (id) => document.getElementById(id);
+      const apiBaseInput = el("apiBase");
+      apiBaseInput.value = apiBase;
+      el("saveApi").onclick = () => {
+        apiBase = apiBaseInput.value.replace(/\/$/, "");
+        localStorage.setItem(STORAGE_API, apiBase);
+      };
+
+      function url(path) {
+        return apiBase + path;
+      }
+
+      async function post(path, body) {
+        const r = await fetch(url(path), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: body ? JSON.stringify(body) : undefined,
+        });
+        if (!r.ok) {
+          const t = await r.text();
+          throw new Error(t || r.statusText);
+        }
+        return r.json();
+      }
+
+      async function get(path) {
+        const r = await fetch(url(path));
+        if (!r.ok) throw new Error(r.statusText);
+        return r.json();
+      }
+
+      let state = null;
+      const chartIds = ["chartA", "chartBa", "chartBb", "chartGold"];
+      const assetKeys = ["A", "Ba", "Bb", "Gold"];
+      let chartInstances = [];
+
+      function roundToTime(r) {
+        var d = new Date(2020, 0, 1 + r);
+        return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+      }
+      function formatTimeNoYear(time) {
+        var s = typeof time === "string" ? time : (time.year + "-" + String(time.month).padStart(2, "0") + "-" + String(time.day).padStart(2, "0"));
+        var p = s.split("-");
+        return p[1] + "/" + p[2];
+      }
+
+      function updateCharts(priceHistory) {
+        if (typeof LightweightCharts === "undefined") return;
+        var dark = {
+          layout: { background: { color: "#1a2332" }, textColor: "#8b949e" },
+          grid: { vertLines: { color: "#30363d" }, horzLines: { color: "#30363d" } },
+        };
+        var candles = priceHistory.map(function (h) {
+          return {
+            time: roundToTime(h.round),
+            A: h.A, Ba: h.Ba, Bb: h.Bb, Gold: h.Gold,
+          };
+        });
+        chartIds.forEach(function (id, i) {
+          var container = document.getElementById(id);
+          if (!container) return;
+          var key = assetKeys[i];
+          var data = candles.map(function (c) {
+            var o = c[key];
+            if (!o) return null;
+            return { time: c.time, open: o.o, high: o.h, low: o.l, close: o.c };
+          }).filter(Boolean);
+          if (chartInstances[i]) {
+            chartInstances[i].series.setData(data);
+            chartInstances[i].chart.timeScale().fitContent();
+            return;
+          }
+          var chart = LightweightCharts.createChart(container, Object.assign({
+            width: container.clientWidth,
+            height: 180,
+            timeScale: { tickMarkFormatter: function(time) { return formatTimeNoYear(time); } }
+          }, dark));
+          var series = chart.addCandlestickSeries({ upColor: "#3fb950", downColor: "#f85149", borderVisible: false });
+          series.setData(data);
+          chart.timeScale().fitContent();
+          chartInstances[i] = { chart: chart, series: series };
+        });
+      }
+
+      function render(state) {
+        if (!state) {
+          el("round").textContent = "-";
+          el("cash").textContent = "-";
+          el("inflation").textContent = "-";
+          el("marketState").textContent = "-";
+          el("marketState").className = "market";
+          el("netWorth").textContent = "-";
+          el("vix").textContent = "-";
+          var chartsEl = document.getElementById("chartsContainer");
+          if (chartsEl) chartsEl.classList.remove("vix-high");
+          el("assetsBody").innerHTML = "";
+          el("gameOver").style.display = "none";
+          el("btnAdvance").disabled = true;
+          el("btnOrders").disabled = true;
+          updateCharts([]);
+          return;
+        }
+        el("round").textContent = state.round;
+        el("cash").textContent = state.cash.toFixed(2);
+        el("inflation").textContent = (state.inflation * 100).toFixed(2) + "%";
+        el("marketState").textContent = state.market_state;
+        el("marketState").className = "market " + state.market_state;
+        el("netWorth").textContent = state.total_net_worth.toFixed(2);
+        el("vix").textContent = state.vix != null ? (state.vix * 100).toFixed(2) + "%" : "-";
+        var threshold = parseFloat(document.getElementById("chartsContainer").getAttribute("data-vix-threshold")) || 0.05;
+        document.getElementById("chartsContainer").classList.toggle("vix-high", (state.vix || 0) > threshold);
+        var bbFrozen = (state.bb_freeze_rounds || 0) > 0;
+        const names = ["A", "Ba", "Bb", "Gold"];
+        el("assetsBody").innerHTML = names.map((name) => {
+          const pos = state.positions[name] || 0;
+          const price = state.prices[name] || 0;
+          const value = pos * price;
+          var frozen = name === "Bb" && bbFrozen;
+          var dis = frozen ? " disabled" : "";
+          var label = name + (frozen ? " (冻结)" : "");
+          return (
+            "<tr data-asset=\"" + name + "\"" + (frozen ? " class=\"row-frozen\"" : "") + ">" +
+            "<td>" + label + "</td>" +
+            "<td>" + price.toFixed(2) + "</td>" +
+            "<td class=\"cash-unit\">" + price.toFixed(2) + " 现金/单位</td>" +
+            "<td>" + pos.toFixed(4) + "</td>" +
+            "<td>" + value.toFixed(2) + "</td>" +
+            "<td><input type=\"number\" min=\"0\" step=\"any\" class=\"buy\" value=\"\"" + dis + " /></td>" +
+            "<td><button type=\"button\" class=\"btnBuy\"" + dis + ">买入</button></td>" +
+            "<td><input type=\"number\" min=\"0\" step=\"any\" class=\"sell\" value=\"\"" + dis + " /></td>" +
+            "<td><button type=\"button\" class=\"btnSell\"" + dis + ">卖出</button></td>" +
+            "</tr>"
+          );
+        }).join("");
+        updateCharts(state.price_history || []);
+        el("gameOver").style.display = state.game_over ? "block" : "none";
+        if (state.game_over && state.game_over_message) {
+          el("gameOver").innerHTML = state.game_over_message + "：总净资产 &lt; 200。点击「新游戏」重新开始。";
+        }
+        el("btnAdvance").disabled = state.game_over;
+        el("btnOrders").disabled = state.game_over;
+        bindAssetButtons();
+      }
+
+      function bindAssetButtons() {
+        document.querySelectorAll(".btnBuy").forEach((btn) => {
+          btn.onclick = () => {
+            const row = btn.closest("tr");
+            const asset = row.dataset.asset;
+            const input = row.querySelector("input.buy");
+            const amount = parseFloat(input.value) || 0;
+            if (amount <= 0) return;
+            submitOrders([{ asset, side: "buy", amount }]);
+          };
+        });
+        document.querySelectorAll(".btnSell").forEach((btn) => {
+          btn.onclick = () => {
+            const row = btn.closest("tr");
+            const asset = row.dataset.asset;
+            const input = row.querySelector("input.sell");
+            const amount = parseFloat(input.value) || 0;
+            if (amount <= 0) return;
+            submitOrders([{ asset, side: "sell", amount }]);
+          };
+        });
+      }
+
+      function collectOrders() {
+        const orders = [];
+        document.querySelectorAll("#assetsBody tr").forEach((row) => {
+          const asset = row.dataset.asset;
+          const buyVal = parseFloat(row.querySelector("input.buy").value) || 0;
+          const sellVal = parseFloat(row.querySelector("input.sell").value) || 0;
+          if (buyVal > 0) orders.push({ asset, side: "buy", amount: buyVal });
+          if (sellVal > 0) orders.push({ asset, side: "sell", amount: sellVal });
+        });
+        return orders;
+      }
+
+      async function submitOrders(orders) {
+        if (!orders.length) return;
+        el("orderErrors").textContent = "";
+        try {
+          const res = await post("/game/orders", orders);
+          state = res.state;
+          render(state);
+          if (res.errors && res.errors.length) el("orderErrors").textContent = res.errors.join("；");
+        } catch (e) {
+          el("orderErrors").textContent = e.message;
+        }
+      }
+
+      async function advance() {
+        el("orderErrors").textContent = "";
+        try {
+          state = await post("/game/advance");
+          render(state);
+        } catch (e) {
+          el("orderErrors").textContent = e.message;
+        }
+      }
+
+      async function newGame() {
+        el("orderErrors").textContent = "";
+        try {
+          state = await post("/game/new");
+          render(state);
+        } catch (e) {
+          el("orderErrors").textContent = e.message;
+        }
+      }
+
+      async function loadState() {
+        try {
+          state = await get("/game/state");
+          render(state);
+        } catch (_) {
+          // 无进行中的对局时自动开一局，避免界面全是 "-"
+          try {
+            state = await post("/game/new");
+            render(state);
+          } catch (e) {
+            el("orderErrors").textContent = "无法加载游戏：" + (e.message || "请检查后端是否启动");
+            render(null);
+          }
+        }
+      }
+
+      el("btnOrders").onclick = () => {
+        const orders = collectOrders();
+        if (orders.length) submitOrders(orders);
+        else el("orderErrors").textContent = "请填写至少一笔买卖数量";
+      };
+      el("btnAdvance").onclick = advance;
+      el("btnNew").onclick = newGame;
+
+      loadState();
+    })();
+  </script>
+</body>
+</html>

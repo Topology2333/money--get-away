@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>调试：价格公式与 K 线</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css" />
+  <style>
+    :root {
+      --bg: #0f1419;
+      --card: #1a2332;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --border: #30363d;
+    }
+    * { box-sizing: border-box; }
+    body { font-family: "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--text); margin: 0; padding: 1rem; }
+    .layout { display: flex; gap: 1rem; flex-wrap: wrap; align-items: flex-start; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 1rem; }
+    .formula-card { width: 100%; overflow-x: auto; }
+    .formula-card h2 { font-size: 0.9rem; color: var(--muted); margin: 0 0 0.5rem 0; }
+    .formula-block { margin: 0.5rem 0; }
+    .formula-block .katex { font-size: 1rem; }
+    .chart-area { flex: 1; min-width: 400px; }
+    .chart-area h2 { font-size: 0.9rem; color: var(--muted); margin: 0 0 0.5rem 0; }
+    #chartContainer { height: 380px; width: 100%; }
+    #volChartContainer { height: 200px; width: 100%; margin-top: 0.5rem; }
+    .params-panel { width: 280px; flex-shrink: 0; }
+    .params-panel h2 { font-size: 0.9rem; color: var(--muted); margin: 0 0 0.75rem 0; }
+    .param-row { margin-bottom: 0.6rem; }
+    .param-row label { display: block; font-size: 0.85rem; color: var(--muted); margin-bottom: 0.2rem; }
+    .param-row input[type="range"] { width: 100%; vertical-align: middle; }
+    .param-row input[type="number"] { width: 70px; padding: 0.25rem; background: var(--bg); border: 1px solid var(--border); border-radius: 4px; color: var(--text); margin-left: 0.5rem; }
+    .param-row select { padding: 0.3rem; background: var(--bg); border: 1px solid var(--border); color: var(--text); border-radius: 4px; }
+    button.gen { margin-top: 0.75rem; padding: 0.5rem 1rem; background: #238636; color: #fff; border: none; border-radius: 6px; cursor: pointer; font-size: 0.95rem; width: 100%; }
+    button.gen:hover { background: #2ea043; }
+    button.gen:disabled { opacity: 0.6; cursor: not-allowed; }
+    .error { color: #f85149; font-size: 0.85rem; margin-top: 0.5rem; }
+  </style>
+</head>
+<body>
+  <div class="card formula-card">
+    <h2>价格生成公式（统一 SDE）</h2>
+    <div class="formula-block" id="formula1"></div>
+    <div class="formula-block" id="formula2"></div>
+    <div class="formula-block" id="formula3"></div>
+    <div class="formula-block" id="formula4"></div>
+    <p style="font-size:0.8rem; color: var(--muted); margin: 0.5rem 0 0 0;">其中 z_t 为 Student-t 标准化噪声，J_t 为跳跃项；σ̄² 由 GARCH(1,1) 更新。</p>
+  </div>
+
+  <div class="layout" style="margin-top:1rem;">
+    <div class="card chart-area">
+      <h2>K 线（单资产）</h2>
+      <div id="chartContainer"></div>
+      <h2 style="margin-top:1rem;">波动率 σ_t</h2>
+      <div id="volChartContainer"></div>
+      <div id="chartError" class="error"></div>
+    </div>
+    <div class="card params-panel">
+      <h2>调参（可拖动）</h2>
+      <div class="param-row">
+        <label>资产</label>
+        <select id="asset"><option value="A">A</option><option value="Ba">Ba</option><option value="Bb">Bb</option><option value="Gold">Gold</option></select>
+      </div>
+      <div class="param-row">
+        <label>λ (lambda) 动量饱和上界</label>
+        <input type="range" id="lambda" min="0" max="0.05" step="0.001" value="0.015" /><input type="number" id="lambdaNum" min="0" max="0.05" step="0.001" value="0.015" />
+      </div>
+      <div class="param-row">
+        <label>γ (gamma) tanh 敏感度</label>
+        <input type="range" id="gamma" min="0.5" max="5" step="0.1" value="2" /><input type="number" id="gammaNum" min="0.5" max="5" step="0.1" value="2" />
+      </div>
+      <div class="param-row">
+        <label>η (eta) 引力强度</label>
+        <input type="range" id="eta" min="0" max="0.3" step="0.01" value="0.1" /><input type="number" id="etaNum" min="0" max="0.3" step="0.01" value="0.1" />
+      </div>
+      <div class="param-row">
+        <label>β (beta_vol_mom) 波动率反噬</label>
+        <input type="range" id="beta_vol_mom" min="0" max="2" step="0.1" value="0.5" /><input type="number" id="beta_vol_momNum" min="0" max="2" step="0.1" value="0.5" />
+      </div>
+      <div class="param-row">
+        <label>n (ma_window) 均线窗口</label>
+        <input type="range" id="ma_window" min="1" max="20" step="1" value="5" /><input type="number" id="ma_windowNum" min="1" max="20" step="1" value="5" />
+      </div>
+      <div class="param-row">
+        <label>μ (mu_base) 基础收益</label>
+        <input type="range" id="mu_base" min="-0.02" max="0.02" step="0.001" value="0.008" /><input type="number" id="mu_baseNum" min="-0.02" max="0.02" step="0.001" value="0.008" />
+      </div>
+      <div class="param-row">
+        <label>σ̄₀ (sigma_bar_init)</label>
+        <input type="range" id="sigma_bar_init" min="0.01" max="0.2" step="0.005" value="0.02" /><input type="number" id="sigma_bar_initNum" min="0.01" max="0.2" step="0.005" value="0.02" />
+      </div>
+      <div class="param-row">
+        <label>L (momentum_lookback)</label>
+        <input type="range" id="momentum_lookback" min="0" max="15" step="1" value="5" /><input type="number" id="momentum_lookbackNum" min="0" max="15" step="1" value="5" />
+      </div>
+      <div class="param-row">
+        <label>仿真轮数</label>
+        <input type="number" id="rounds" min="10" max="5000" value="80" style="width:100%;" />
+      </div>
+      <div class="param-row">
+        <label>随机种子（空=随机）</label>
+        <input type="number" id="seed" placeholder="空" min="0" step="1" style="width:100%;" />
+      </div>
+      <button type="button" class="gen" id="btnGen">生成</button>
+    </div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></script>
+  <script src="https://unpkg.com/lightweight-charts@4.1.0/dist/lightweight-charts.standalone.production.js"></script>
+  <script>
+    (function () {
+      var apiBase = window.location.origin;
+      function url(path) { return apiBase + path; }
+
+      // KaTeX 公式
+      try {
+        katex.render("r_t = \\mu_{base} + \\lambda\\tanh(\\gamma M_t) - \\eta\\left(\\frac{P_t}{MA_n}-1\\right) + \\sigma_t z_t + J_t", document.getElementById("formula1"), { displayMode: true, throwOnError: false });
+        katex.render("M_t = \\sum_{k=1}^{L} r_{t-k}, \\quad MA_n = \\frac{1}{n}\\sum_{i=1}^{n} P_{t-i}", document.getElementById("formula2"), { displayMode: true, throwOnError: false });
+        katex.render("\\sigma_t = \\bar{\\sigma}(1 + \\beta|M_t|), \\quad \\bar{\\sigma}^2 \\text{ by GARCH(1,1)}", document.getElementById("formula3"), { displayMode: true, throwOnError: false });
+        katex.render("P_{t+1} = P_t(1 + r_t)", document.getElementById("formula4"), { displayMode: true, throwOnError: false });
+      } catch (e) {}
+
+      function roundToTime(r) {
+        var d = new Date(2020, 0, 1 + r);
+        return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+      }
+      function formatTimeNoYear(time) {
+        var s = typeof time === "string" ? time : (time.year + "-" + String(time.month).padStart(2, "0") + "-" + String(time.day).padStart(2, "0"));
+        var p = s.split("-");
+        return p[1] + "/" + p[2];
+      }
+
+      var chartInstance = null;
+      var volChartInstance = null;
+      function updateChart(priceHistory, asset) {
+        var container = document.getElementById("chartContainer");
+        var errEl = document.getElementById("chartError");
+        errEl.textContent = "";
+        if (!priceHistory || priceHistory.length === 0) return;
+        var data = priceHistory.map(function (h) {
+          var o = h[asset];
+          if (!o) return null;
+          return { time: roundToTime(h.round), open: o.o, high: o.h, low: o.l, close: o.c };
+        }).filter(Boolean);
+        if (typeof LightweightCharts === "undefined") { errEl.textContent = "LightweightCharts 未加载"; return; }
+        var dark = { layout: { background: { color: "#1a2332" }, textColor: "#8b949e" }, grid: { vertLines: { color: "#30363d" }, horzLines: { color: "#30363d" } } };
+        if (!chartInstance) {
+          var chart = LightweightCharts.createChart(container, Object.assign({
+            width: container.clientWidth,
+            height: 380,
+            timeScale: { tickMarkFormatter: function(time) { return formatTimeNoYear(time); } }
+          }, dark));
+          var ser = chart.addCandlestickSeries({ upColor: "#3fb950", downColor: "#f85149", borderVisible: false });
+          chartInstance = { chart: chart, series: ser };
+        }
+        chartInstance.series.setData(data);
+        chartInstance.chart.timeScale().fitContent();
+      }
+
+      function updateVolChart(volatilityHistory, priceHistory) {
+        var container = document.getElementById("volChartContainer");
+        if (!volatilityHistory || volatilityHistory.length === 0 || !priceHistory || priceHistory.length === 0) return;
+        var data = volatilityHistory.map(function (sigma, i) {
+          return { time: roundToTime(priceHistory[i].round), value: Math.round(sigma * 10000) / 10000 };
+        });
+        if (typeof LightweightCharts === "undefined") return;
+        var dark = { layout: { background: { color: "#1a2332" }, textColor: "#8b949e" }, grid: { vertLines: { color: "#30363d" }, horzLines: { color: "#30363d" } } };
+        if (!volChartInstance) {
+          var chart = LightweightCharts.createChart(container, Object.assign({
+            width: container.clientWidth,
+            height: 200,
+            timeScale: { tickMarkFormatter: function(time) { return formatTimeNoYear(time); } }
+          }, dark));
+          var ser = chart.addLineSeries({ color: "#d29922", lineWidth: 2 });
+          volChartInstance = { chart: chart, series: ser };
+        }
+        volChartInstance.series.setData(data);
+        volChartInstance.chart.timeScale().fitContent();
+      }
+
+      function getOverrides() {
+        return {
+          lambda: parseFloat(document.getElementById("lambda").value),
+          gamma: parseFloat(document.getElementById("gamma").value),
+          eta: parseFloat(document.getElementById("eta").value),
+          beta_vol_mom: parseFloat(document.getElementById("beta_vol_mom").value),
+          ma_window: parseInt(document.getElementById("ma_window").value, 10),
+          mu_base: parseFloat(document.getElementById("mu_base").value),
+          sigma_bar_init: parseFloat(document.getElementById("sigma_bar_init").value),
+          momentum_lookback: parseInt(document.getElementById("momentum_lookback").value, 10)
+        };
+      }
+
+      function bindSlider(id) {
+        var r = document.getElementById(id);
+        var n = document.getElementById(id + "Num");
+        if (!r || !n) return;
+        function fromRange() { n.value = r.value; }
+        function fromNum() { r.value = n.value; }
+        r.addEventListener("input", fromRange);
+        n.addEventListener("input", fromNum);
+      }
+      ["lambda", "gamma", "eta", "beta_vol_mom", "ma_window", "mu_base", "sigma_bar_init", "momentum_lookback"].forEach(bindSlider);
+
+      document.getElementById("btnGen").onclick = function () {
+        var btn = document.getElementById("btnGen");
+        var errEl = document.getElementById("chartError");
+        btn.disabled = true;
+        errEl.textContent = "";
+        var rounds = parseInt(document.getElementById("rounds").value, 10) || 80;
+        var seedEl = document.getElementById("seed");
+        var seed = seedEl.value === "" ? null : parseInt(seedEl.value, 10);
+        var asset = document.getElementById("asset").value;
+        var overrides = getOverrides();
+        fetch(url("/debug/simulate"), {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ rounds: rounds, seed: seed, asset: asset, overrides: overrides })
+        })
+          .then(function (r) { if (!r.ok) throw new Error(r.statusText); return r.json(); })
+          .then(function (res) {
+            updateChart(res.price_history, asset);
+            updateVolChart(res.volatility_history || [], res.price_history || []);
+          })
+          .catch(function (e) {
+            errEl.textContent = e.message || "请求失败";
+          })
+          .finally(function () { btn.disabled = false; });
+      };
+
+      // 初始生成一次
+      document.getElementById("btnGen").click();
+    })();
+  </script>
+</body>
+</html>
